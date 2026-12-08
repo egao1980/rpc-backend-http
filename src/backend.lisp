@@ -49,43 +49,15 @@
     (%raise-rpc (rpc-protocol:decode-message
                  (or (sse-protocol:sse-event-data event) "")))))
 
-(defun %octets-to-string (octets)
-  (babel:octets-to-string octets :encoding :utf-8))
-
-(defun %slurp-stream (stream)
-  (if (and (open-stream-p stream)
-           (ignore-errors
-             (let ((et (stream-element-type stream)))
-               (and et (subtypep et 'character)))))
-      (with-output-to-string (out)
-        (loop for c = (read-char stream nil :eof)
-              until (eq c :eof)
-              do (write-char c out)))
-      (let ((bytes (make-array 0 :element-type '(unsigned-byte 8)
-                                  :adjustable t :fill-pointer 0)))
-        (loop for b = (read-byte stream nil :eof)
-              until (eq b :eof)
-              do (vector-push-extend b bytes))
-        (%octets-to-string bytes))))
-
 (defun slurp-env-body (env)
-  (let ((raw (getf env :raw-body)))
-    (cond
-      ((null raw) "")
-      ((stringp raw) raw)
-      ((and (vectorp raw) (not (stringp raw)))
-       (%octets-to-string raw))
-      ((streamp raw) (%slurp-stream raw))
-      (t (princ-to-string raw)))))
+  "Deprecated: HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT, which this calls."
+  (http-server-protocol:request-body-text env))
 
 (defun %body-string (response)
   (let ((b (http-protocol:response-body response)))
-    (cond
-      ((stringp b) b)
-      ((and (vectorp b) (not (stringp b)))
-       (%octets-to-string b))
-      ((streamp b) (%slurp-stream b))
-      (t ""))))
+    (if (or (stringp b) (vectorp b) (streamp b))
+        (encoding-protocol:decode b :encoding :utf-8)
+        "")))
 
 (defun %raise-rpc (msg)
   (let ((err (gethash "error" msg)))
@@ -120,7 +92,9 @@
            rpc-protocol:+internal-error+ (format nil "~a" c) :id id))))))
 
 (defun make-rpc-app (handler &key (path nil))
-  "Clack app: POST application/json JSON-RPC → JSON response."
+  "Clack app: POST application/json JSON-RPC → JSON response.
+   Request bodies: HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT (limit
+   *MAX-REQUEST-BODY-BYTES*); a body error answers its status (413, 400, 415)."
   (lambda (env)
     (block app
       (when (and path (not (string= (or (getf env :path-info) "/") path)))
@@ -129,9 +103,13 @@
       (unless (eq (getf env :request-method) :post)
         (return-from app
           '(405 (:content-type "text/plain" :allow "POST") ("POST only"))))
-      (list 200
-            '(:content-type "application/json; charset=utf-8")
-            (list (%dispatch handler (slurp-env-body env)))))))
+      (let ((body (handler-case (http-server-protocol:request-body-text env)
+                    (http-server-protocol:request-body-error (c)
+                      (return-from app
+                        (http-server-protocol:request-body-error-response c))))))
+        (list 200
+              '(:content-type "application/json; charset=utf-8")
+              (list (%dispatch handler body)))))))
 
 (defun make-rpc-stream-app (handler &key (path nil))
   "Clack app: POST JSON-RPC → text/event-stream of JSON-RPC results.
@@ -144,7 +122,10 @@
       (unless (eq (getf env :request-method) :post)
         (return-from app
           '(405 (:content-type "text/plain" :allow "POST") ("POST only"))))
-      (let* ((body (slurp-env-body env))
+      (let* ((body (handler-case (http-server-protocol:request-body-text env)
+                     (http-server-protocol:request-body-error (c)
+                       (return-from app
+                         (http-server-protocol:request-body-error-response c)))))
              (msg (rpc-protocol:decode-message body))
              (method (gethash "method" msg))
              (params (gethash "params" msg))

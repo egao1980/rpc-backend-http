@@ -1,10 +1,11 @@
 (defsystem "rpc-backend-http"
-  :version "0.1.2"
+  :version "0.1.3"
   :description "HTTP POST JSON-RPC transport for rpc-protocol"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("rpc-protocol" "rpc-protocol-json" "http-protocol" "http-server-protocol"
-               "sse-protocol" "babel")
+  :depends-on ("rpc-protocol" "rpc-protocol-json" "http-protocol"
+               (:version "http-server-protocol" "0.8.0")
+               "sse-protocol" "encoding-protocol")
   :properties (:cl-repo (:ci (:with ("dissect"))))
   :serial t
   :pathname "src"
