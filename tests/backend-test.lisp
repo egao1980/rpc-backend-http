@@ -132,3 +132,17 @@
              :url "http://127.0.0.1/rpc")))
     (ok (signals (rpc-protocol:rpc-call-stream "echo" "hi" :transport tx)
                  'rpc-protocol:rpc-error))))
+
+(deftest body-limits-in-process
+  ;; #8: bodies go through http-server-protocol's reader.
+  (dolist (make (list #'rpc-backend-http:make-rpc-app #'rpc-backend-http:make-rpc-stream-app))
+    (let ((app (funcall make #'%echo :path "/rpc")))
+      (let ((http-server-protocol:*max-request-body-bytes* 8))
+        (ok (eql 413 (first (funcall app (list :request-method :post :path-info "/rpc"
+                                               :raw-body (rpc-protocol:encode-request
+                                                          "echo" "hi" :id 1)))))
+            "over the limit: 413"))
+      (ok (eql 400 (first (funcall app (list :request-method :post :path-info "/rpc"
+                                             :raw-body (coerce #(123 255 125)
+                                                               '(vector (unsigned-byte 8)))))))
+          "bad UTF-8: 400"))))
