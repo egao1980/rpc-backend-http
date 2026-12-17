@@ -64,14 +64,24 @@
                                  (rpc-backend-http:transport-headers tx)
                                  :test #'string=))))))
 
+(defun %env (body &key (host "127.0.0.1:8080") origin (content-type "application/json")
+                    (path "/rpc"))
+  "A Clack env for POST PATH with BODY, as a browser or client would send it."
+  (let ((headers (make-hash-table :test 'equal)))
+    (when host (setf (gethash "host" headers) host))
+    (when origin (setf (gethash "origin" headers) origin))
+    (when content-type (setf (gethash "content-type" headers) content-type))
+    (list* :request-method :post
+           :path-info path
+           :url-scheme "http"
+           :server-port 8080
+           :raw-body body
+           :headers headers
+           (and content-type (list :content-type content-type)))))
+
 (deftest make-rpc-app-in-process
   (let* ((app (rpc-backend-http:make-rpc-app #'%echo :path "/rpc"))
-         (body (rpc-protocol:encode-request "echo" "hi" :id 1))
-         (env (list :request-method :post
-                    :path-info "/rpc"
-                    :raw-body body
-                    :headers (make-hash-table :test 'equal)))
-         (res (funcall app env))
+         (res (funcall app (%env (rpc-protocol:encode-request "echo" "hi" :id 1))))
          (msg (rpc-protocol:decode-message (first (third res)))))
     (ok (= 200 (first res)))
     (ok (equal "hi" (gethash "result" msg)))))
@@ -93,12 +103,7 @@
 
 (deftest make-rpc-stream-app-in-process
   (let* ((app (rpc-backend-http:make-rpc-stream-app #'%echo :path "/rpc"))
-         (body (rpc-protocol:encode-request "tick" nil :id 1))
-         (env (list :request-method :post
-                    :path-info "/rpc"
-                    :raw-body body
-                    :headers (make-hash-table :test 'equal)))
-         (res (funcall app env)))
+         (res (funcall app (%env (rpc-protocol:encode-request "tick" nil :id 1)))))
     (ok (= 200 (first res)))
     (ok (search "text/event-stream" (getf (second res) :content-type)))
     (let ((events (with-input-from-string (s (first (third res)))
@@ -138,11 +143,170 @@
   (dolist (make (list #'rpc-backend-http:make-rpc-app #'rpc-backend-http:make-rpc-stream-app))
     (let ((app (funcall make #'%echo :path "/rpc")))
       (let ((http-server-protocol:*max-request-body-bytes* 8))
-        (ok (eql 413 (first (funcall app (list :request-method :post :path-info "/rpc"
-                                               :raw-body (rpc-protocol:encode-request
-                                                          "echo" "hi" :id 1)))))
+        (ok (eql 413 (first (funcall app (%env (rpc-protocol:encode-request "echo" "hi" :id 1)))))
             "over the limit: 413"))
-      (ok (eql 400 (first (funcall app (list :request-method :post :path-info "/rpc"
-                                             :raw-body (coerce #(123 255 125)
-                                                               '(vector (unsigned-byte 8)))))))
+      (ok (eql 400 (first (funcall app (%env (coerce #(123 255 125) '(vector (unsigned-byte 8)))))))
           "bad UTF-8: 400"))))
+
+;;; #11: a cross-site POST is refused before the handler runs.
+
+(defvar *calls* 0)
+
+(defun %counting (method params)
+  (incf *calls*)
+  (%echo method params))
+
+(defparameter +delete-everything+
+  "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":\"x\",\"id\":1}")
+
+(deftest-parametrize cross-site-post-refused
+    ((host origin content-type allowed-origins status)
+     :ids ("text-plain" "form" "no-content-type" "foreign-origin" "rebinding" "no-host"
+           "look-alike" "null-origin" "same-origin" "no-origin" "json-charset"
+           "listed-origin" "unlisted-origin")
+     ("127.0.0.1:8080" nil "text/plain" nil 415)
+     ("127.0.0.1:8080" nil "application/x-www-form-urlencoded" nil 415)
+     ("127.0.0.1:8080" nil nil nil 415)
+     ("127.0.0.1:8080" "https://evil.example" "application/json" nil 403)
+     ("evil.example:8080" "http://evil.example:8080" "application/json" nil 403)
+     (nil nil "application/json" nil 403)
+     ("127.0.0.1" "http://127.0.0.1.evil.example" "application/json" nil 403)
+     ("127.0.0.1:8080" "null" "application/json" nil 403)
+     ("127.0.0.1:8080" "http://127.0.0.1:8080" "application/json" nil 200)
+     ("localhost:8080" nil "application/json" nil 200)
+     ("localhost:8080" nil "application/json; charset=utf-8" nil 200)
+     ("localhost:8080" "https://app.example" "application/json" '("https://app.example") 200)
+     ("localhost:8080" "https://evil.example" "application/json" '("https://app.example") 403))
+  (dolist (make (list #'rpc-backend-http:make-rpc-app #'rpc-backend-http:make-rpc-stream-app))
+    (let* ((*calls* 0)
+           (app (funcall make #'%counting :path "/rpc" :allowed-origins allowed-origins))
+           (res (funcall app (%env +delete-everything+ :host host :origin origin
+                                                       :content-type content-type))))
+      (ok (eql status (first res)) (format nil "~a / ~a / ~a -> ~a" host origin content-type
+                                           (first res)))
+      (ok (eql (if (eql status 200) 1 0) *calls*) "the handler runs only when allowed"))))
+
+(deftest allowed-hosts-option
+  (let ((app (rpc-backend-http:make-rpc-app #'%echo :path "/rpc" :allowed-hosts '("rpc.example"))))
+    (ok (eql 200 (first (funcall app (%env +delete-everything+ :host "rpc.example:8080")))))
+    (ok (eql 403 (first (funcall app (%env +delete-everything+ :host "other.example:8080")))))))
+
+;;; #12: bodies that are not a request object are answered, not signalled.
+
+(defun %answer (res)
+  (let ((body (first (third res))))
+    (and (stringp body) (plusp (length body)) (rpc-protocol:decode-message body))))
+
+(defun %code (msg)
+  (and (hash-table-p msg) (hash-table-p (gethash "error" msg))
+       (gethash "code" (gethash "error" msg))))
+
+(deftest-parametrize malformed-bodies
+    ((body code)
+     :ids ("truncated" "scalar" "empty-batch" "string" "method-number" "id-object")
+     ("{\"jsonrpc\"" rpc-protocol:+parse-error+)
+     ("42" rpc-protocol:+invalid-request+)
+     ("[]" rpc-protocol:+invalid-request+)
+     ("\"echo\"" rpc-protocol:+invalid-request+)
+     ("{\"jsonrpc\":\"2.0\",\"method\":42,\"id\":1}" rpc-protocol:+invalid-request+)
+     ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":{}}" rpc-protocol:+invalid-request+))
+  (dolist (make (list #'rpc-backend-http:make-rpc-app #'rpc-backend-http:make-rpc-stream-app))
+    (let ((res (handler-case (funcall (funcall make #'%echo :path "/rpc") (%env body))
+                 (error (c) (list :escaped (princ-to-string c))))))
+      (ok (and (integerp (first res)) (< (first res) 500))
+          (format nil "~a: answered below 500, got ~s" body (first res)))
+      (ok (eql code (and (integerp (first res)) (%code (%answer res))))))))
+
+(deftest batch-answered-as-an-array
+  (let* ((app (rpc-backend-http:make-rpc-app #'%echo :path "/rpc"))
+         (res (funcall app (%env "[{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":\"a\",\"id\":1},{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":\"n\"},{\"jsonrpc\":\"2.0\",\"method\":\"sum\",\"params\":[1,2],\"id\":2},7]")))
+         (answers (%answer res)))
+    (ok (eql 200 (first res)))
+    (ok (and (vectorp answers) (= 3 (length answers))) "no answer for the notification")
+    (when (and (vectorp answers) (= 3 (length answers)))
+      (ok (equal "a" (gethash "result" (aref answers 0))))
+      (ok (eql 3 (gethash "result" (aref answers 1))))
+      (ok (eql rpc-protocol:+invalid-request+ (%code (aref answers 2))))))
+  (let ((res (funcall (rpc-backend-http:make-rpc-stream-app #'%echo :path "/rpc")
+                      (%env "[{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":1}]"))))
+    (ok (eql 400 (first res)) "the stream app takes one request")
+    (ok (eql rpc-protocol:+invalid-request+ (%code (%answer res))))))
+
+(deftest notification-is-204
+  (let ((res (funcall (rpc-backend-http:make-rpc-app #'%echo :path "/rpc")
+                      (%env (rpc-protocol:encode-notification "echo" "n")))))
+    (ok (eql 204 (first res)))))
+
+(deftest internal-errors-hide-their-text
+  (flet ((leaky (method params)
+           (declare (ignore method params))
+           (error "secret /etc/passwd detail")))
+    (dolist (make (list #'rpc-backend-http:make-rpc-app #'rpc-backend-http:make-rpc-stream-app))
+      (let* ((res (funcall (funcall make #'leaky :path "/rpc")
+                           (%env (rpc-protocol:encode-request "x" nil :id 3))))
+             (msg (%answer res)))
+        (ok (eql rpc-protocol:+internal-error+ (%code msg)))
+        (ok (not (search "passwd" (first (third res)))))))))
+
+;;; #13: the client.
+
+(defun %fixed-app (text)
+  (lambda (env)
+    (declare (ignore env))
+    (list 200 '(:content-type "application/json") (list text))))
+
+(deftest client-bad-response-shapes-are-rpc-errors
+  (with-live-http
+    (dolist (text '("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":\"boom\"}"
+                    "[{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":1}]"
+                    "42"))
+      (let ((port (%free-port)))
+        (http-server-protocol:with-server (s (%fixed-app text) :host "127.0.0.1" :port port)
+          (sleep 0.2)
+          (let ((tx (rpc-backend-http:make-http-rpc-transport
+                     :url (format nil "http://127.0.0.1:~a/rpc" port))))
+            (ok (eq :rpc-error
+                    (handler-case (progn (rpc-protocol:rpc-call "x" nil :transport tx :id 1) :none)
+                      (rpc-protocol:rpc-error () :rpc-error)
+                      (error (c) (type-of c))))
+                (format nil "rpc-call on ~a" text))
+            (ok (eq :rpc-error
+                    (handler-case (progn (rpc-protocol:rpc-call-stream "x" nil :transport tx :id 1)
+                                    :none)
+                      (rpc-protocol:rpc-error () :rpc-error)
+                      (error (c) (type-of c))))
+                (format nil "rpc-call-stream on ~a" text))))))))
+
+(defvar *go* nil "Set by the test to let the streaming server go on.")
+
+(defun %slow-stream-app (env)
+  "Sends one event, waits for *GO* (at most 5 s), then two more."
+  (declare (ignore env))
+  (lambda (responder)
+    (let ((writer (funcall responder '(200 (:content-type "text/event-stream")))))
+      (flet ((event (n)
+               (funcall writer (sse-protocol:encode-sse-event
+                                (sse-protocol:make-sse-event
+                                 :data (rpc-protocol:encode-response n :id 1))))))
+        (event 1)
+        (loop repeat 50 until *go* do (sleep 0.1))
+        (event 2)
+        (event 3)
+        (funcall writer nil :close t)))))
+
+(deftest call-stream-delivers-events-as-they-come
+  (with-live-http
+    (let ((port (%free-port)))
+      (setf *go* nil)
+      (http-server-protocol:with-server (s #'%slow-stream-app :host "127.0.0.1" :port port)
+        (sleep 0.2)
+        (let* ((tx (rpc-backend-http:make-http-rpc-transport
+                    :url (format nil "http://127.0.0.1:~a/rpc" port)))
+               (start (get-internal-real-time))
+               (stream (rpc-protocol:rpc-call-stream "tick" nil :transport tx :id 1))
+               (first-event (rpc-protocol:rpc-recv stream))
+               (seconds (/ (- (get-internal-real-time) start) internal-time-units-per-second)))
+          (setf *go* t)
+          (ok (eql 1 first-event))
+          (ok (< seconds 3) (format nil "the first event before the server goes on (~,2f s)" seconds))
+          (ok (equal '(2 3) (%recv-all stream))))))))
