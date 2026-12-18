@@ -97,8 +97,8 @@
  (:system "datetime-protocol" :version "0.7.1" :index-digest
   "sha256:ae80c1db9bdeb72bbbc99c9955e63e927fad890bd7185f998bbe81313999175f"
   :registry "https://ghcr.io")
- (:system "dexador" :version "0.9.16.5" :index-digest
-  "sha256:bf94539e136bcbad71a11d55d561c19c285e94a0dfeff56f244311c62e6feb47"
+ (:system "dexador" :version "0.9.16.7" :index-digest
+  "sha256:54b5eab81e474f490019d39efaa34b5a29fa4910cc425b18b71c548496686b74"
   :registry "https://ghcr.io")
  (:system "dissect" :version "1.0.0" :index-digest
   "sha256:64c43441ed71b129ec7972e9f62279bfdb0c781a1c95441e781be98732ad9c6b"
@@ -207,9 +207,10 @@
  (:system "rove" :version "0.13.3" :index-digest
   "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
   :registry "https://ghcr.io")
- (:system "rpc-protocol" :version "0.2.0" :index-digest
-  "sha256:2c9f74f29eb6e81b78fe5a3d4197fed76b5ed56b2522e964090b9002f1962385"
-  :registry "https://ghcr.io")
+ (:system "rpc-protocol" :version "0.3.0" :index-digest
+  "sha256:1dade33544390fe82a43dd459be9f8bf1ffd9d15a4e919295adbc59220b0bff5"
+  :registry "https://ghcr.io" :source-digest
+  "sha256:7b3959ba2f5494cb77fa5a800803345bd46e9d2f8c21691509f318c482afeef9")
  (:system "rpc-protocol-json" :version "0.2.0" :index-digest
   "sha256:1d05910c24e0f3f3c662873e33b8a704036cc8dc72c026bf1a652ce622431c6c"
   :registry "https://ghcr.io" :source-digest
@@ -271,4 +272,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("rpc-backend-http.asd"
-   "sha256:bc79e05eb4df9bd9849acf5c9af8adf92b9acaa8d573f640d97a09b08d8b4ede")))
+   "sha256:6edecef01b6d4bd8adb32e626d84783958d6376171ee7983d4890745fb060e98")))

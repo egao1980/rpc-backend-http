@@ -34,6 +34,19 @@ Part of [cl-stack](https://github.com/egao1980/cl-stack) agent-wire ([brief](htt
 - A body that is not a request: 400 with -32700 / -32600 (`rpc-protocol-json:classify-request`). A batch gets an array; notifications 204.
 - A handler error other than `rpc-error`: -32603 "internal error" (text only with `rpc-protocol-json:*expose-internal-errors*`).
 
+### Who is calling (0.3.0)
+
+`:authenticate` on `make-rpc-app`, `make-rpc-stream-app` and `rpc-serve`: a function of the Clack env → principal or `NIL`, called once per request after the checks above. The handler runs with `rpc-protocol:*rpc-principal*` bound to that value, in its own request thread. `NIL` (or no `:authenticate`) = anonymous; the call is still served. To refuse callers, put a gate in front of the app.
+
+```lisp
+(rpc-protocol:rpc-serve (lambda (method params)
+                          (declare (ignore method params))
+                          rpc-protocol:*rpc-principal*)
+                        :transport (rpc-backend-http:make-http-rpc-transport)
+                        :port 8080
+                        :authenticate (lambda (env) (my-token-owner env)))
+```
+
 Client: any bad response shape signals `rpc-error`; `rpc-call-stream` hands each SSE event to `rpc-recv` as it arrives.
 
 `sbcl --load scripts/live-http.lisp`
@@ -42,6 +55,7 @@ CI: canned [`cl-repository`](https://github.com/egao1980/cl-repository) (`test-s
 
 ## Changes
 
+- 0.3.0: `:authenticate` binds `rpc-protocol:*rpc-principal*` around the handler (#15, rpc-protocol#10). Needs rpc-protocol 0.3.0.
 - 0.2.0: Host / Origin guard (403), Content-Type check (415) (#11); request checks and batches from rpc-protocol-json, internal error text hidden (#12); `rpc-call-stream` reads events as they come, responses always released, bad responses are `rpc-error` (#13). Breaking: in-process callers must send Host and `Content-Type: application/json`.
 
 ## License
