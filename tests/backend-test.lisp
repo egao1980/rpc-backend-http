@@ -310,3 +310,98 @@
           (ok (eql 1 first-event))
           (ok (< seconds 3) (format nil "the first event before the server goes on (~,2f s)" seconds))
           (ok (equal '(2 3) (%recv-all stream))))))))
+
+;;; rpc-protocol#10: :authenticate binds rpc-protocol:*rpc-principal*.
+
+(defun %header-principal (env)
+  "Test authenticator: the X-Test-Principal header, NIL without one."
+  (gethash "x-test-principal" (getf env :headers)))
+
+(defun %whoami (method params)
+  (declare (ignore method params))
+  (or rpc-protocol:*rpc-principal* "anonymous"))
+
+(defun %env-as (principal body)
+  (let ((env (%env body)))
+    (when principal
+      (setf (gethash "x-test-principal" (getf env :headers)) principal))
+    env))
+
+(defun %result (res)
+  (gethash "result" (rpc-protocol:decode-message (first (third res)))))
+
+(deftest authenticate-binds-principal-in-process
+  (let ((app (rpc-backend-http:make-rpc-app #'%whoami :path "/rpc"
+                                                      :authenticate #'%header-principal))
+        (request (rpc-protocol:encode-request "whoami" nil :id 1)))
+    (ok (equal "alice" (%result (funcall app (%env-as "alice" request)))))
+    (ok (equal "anonymous" (%result (funcall app (%env-as nil request))))))
+  (testing "without :authenticate every caller is anonymous, header or not"
+    (let ((app (rpc-backend-http:make-rpc-app #'%whoami :path "/rpc"))
+          (rpc-protocol:*rpc-principal* "server-thread-value"))
+      (ok (equal "anonymous"
+                 (%result (funcall app (%env-as "alice" (rpc-protocol:encode-request
+                                                         "whoami" nil :id 1))))))))
+  (testing "the stream app binds it too"
+    (let* ((app (rpc-backend-http:make-rpc-stream-app #'%whoami :path "/rpc"
+                                                                :authenticate #'%header-principal))
+           (res (funcall app (%env-as "bob" (rpc-protocol:encode-request "whoami" nil :id 1))))
+           (events (with-input-from-string (s (first (third res)))
+                     (sse-protocol:collect-sse-events s))))
+      (ok (equal "bob" (gethash "result" (rpc-protocol:decode-message
+                                          (sse-protocol:sse-event-data (first events)))))))))
+
+(defvar *arrived* nil)
+(defvar *release* nil)
+
+(defun %principal-across-a-meeting (method params)
+  "Both callers' handlers are in flight together: each reads the principal, waits
+for the test to let them go on (at most 5 s), and reads it again."
+  (declare (ignore method params))
+  (let ((before rpc-protocol:*rpc-principal*))
+    (stack-concurrency:signal-semaphore *arrived*)
+    (stack-concurrency:wait-on-semaphore *release* :timeout 5)
+    (list (or before "anonymous") (or rpc-protocol:*rpc-principal* "anonymous"))))
+
+(defun %call-as (url principal)
+  (let ((http-protocol:*http-backend* (http-backend-dexador:make-dexador-backend)))
+    (rpc-protocol:rpc-call "whoami" nil
+                           :id 1
+                           :transport (rpc-backend-http:make-http-rpc-transport
+                                       :url url
+                                       :headers (and principal
+                                                     (list (cons "X-Test-Principal" principal)))))))
+
+(deftest live-concurrent-callers-see-their-own-principal
+  (http-server-backend-hunchentoot:use-hunchentoot-backend)
+  ;; Global values: the handlers run in the server's threads.
+  (setf *arrived* (stack-concurrency:make-semaphore)
+        *release* (stack-concurrency:make-semaphore))
+  (let* ((port (%free-port))
+         (url (format nil "http://127.0.0.1:~a/rpc" port))
+         ;; Through rpc-serve: its options reach this backend (rpc-protocol 0.3.0).
+         (server (rpc-protocol:rpc-serve #'%principal-across-a-meeting
+                                         :transport (rpc-backend-http:make-http-rpc-transport)
+                                         :port port :path "/rpc"
+                                         :authenticate #'%header-principal)))
+    (unwind-protect
+         (progn
+           (sleep 0.2)
+           (let ((callers (loop for who in '("alice" "bob" nil)
+                                collect (let ((who who))
+                                          (stack-concurrency:make-thread
+                                           (lambda () (%call-as url who))
+                                           :name "rpc-principal caller")))))
+             (ok (loop repeat 3
+                       always (stack-concurrency:wait-on-semaphore *arrived* :timeout 5))
+                 "three handlers in flight at once")
+             (stack-concurrency:signal-semaphore *release* :count 3)
+             (let ((answers (mapcar (lambda (th)
+                                      (coerce (stack-concurrency:join-thread th :timeout 10)
+                                              'list))
+                                    callers)))
+               (ok (equal '("alice" "alice") (first answers)))
+               (ok (equal '("bob" "bob") (second answers)))
+               (ok (equal '("anonymous" "anonymous") (third answers))))))
+      (stack-concurrency:signal-semaphore *release* :count 3)
+      (http-server-protocol:stop server))))

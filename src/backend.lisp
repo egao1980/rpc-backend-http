@@ -126,7 +126,12 @@ Content-Type application/json (415), the body (HTTP-SERVER-PROTOCOL:REQUEST-BODY
              '(405 (:content-type "text/plain" :allow "POST") ("POST only")))
             (t (funcall guarded env))))))
 
-(defun make-rpc-app (handler &key (path nil) allowed-hosts allowed-origins)
+(defun %authenticated (authenticate env)
+  "The principal AUTHENTICATE (a function of the Clack ENV → principal or NIL)
+finds for ENV; NIL without one."
+  (and authenticate (funcall authenticate env)))
+
+(defun make-rpc-app (handler &key (path nil) allowed-hosts allowed-origins authenticate)
   "Clack app: POST application/json JSON-RPC → JSON response.
    Refused before HANDLER runs: another PATH (404), not POST (405), a Host or
    Origin that does not name the server (403; ALLOWED-HOSTS, ALLOWED-ORIGINS as
@@ -134,42 +139,47 @@ Content-Type application/json (415), the body (HTTP-SERVER-PROTOCOL:REQUEST-BODY
    (415), a body error (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT: 413, 400, 415).
    The body: RPC-PROTOCOL-JSON:CLASSIFY-REQUEST; -32700 / -32600 answer 400, a
    batch answers an array, a notification (or a batch of them) 204. A handler's
-   condition other than RPC-ERROR answers -32603 \"internal error\"."
+   condition other than RPC-ERROR answers -32603 \"internal error\".
+   AUTHENTICATE (0.3.0): a function of the Clack env → principal or NIL, called
+   once per request after those checks; HANDLER runs with
+   RPC-PROTOCOL:*RPC-PRINCIPAL* bound to its value (NIL without AUTHENTICATE:
+   anonymous). NIL is served, not refused: put a gate in front to refuse."
   (%guarded-app (lambda (env body)
-                  (declare (ignore env))
-                  (%dispatch handler body))
+                  (let ((rpc-protocol:*rpc-principal* (%authenticated authenticate env)))
+                    (%dispatch handler body)))
                 path allowed-hosts allowed-origins))
 
-(defun make-rpc-stream-app (handler &key (path nil) allowed-hosts allowed-origins)
+(defun make-rpc-stream-app (handler &key (path nil) allowed-hosts allowed-origins authenticate)
   "Clack app: POST JSON-RPC → text/event-stream of JSON-RPC results.
    HANDLER may return a list of results (one SSE event each). Same checks as
    MAKE-RPC-APP; one request per POST (a batch is -32600, 400). A notification
-   answers 204; a handler's condition answers a JSON error response."
+   answers 204; a handler's condition answers a JSON error response.
+   AUTHENTICATE and RPC-PROTOCOL:*RPC-PRINCIPAL* as in MAKE-RPC-APP."
   (%guarded-app
    (lambda (env body)
-     (declare (ignore env))
-     (multiple-value-bind (kind msg) (rpc-protocol-json:classify-request body :batch nil)
-       (ecase kind
-         (:error (%json-response 400 msg))
-         (:notification
-          (%call-handler handler msg)
-          '(204 () ()))
-         (:request
-          (let ((id (gethash "id" msg)))
-            (handler-case
-                (let* ((result (funcall handler (gethash "method" msg) (gethash "params" msg)))
-                       (events (if (and result (listp result)) result (list result))))
-                  (list 200
-                        '(:content-type "text/event-stream; charset=utf-8"
-                          :cache-control "no-cache")
-                        (list (apply #'concatenate 'string
-                                     (mapcar (lambda (ev)
-                                               (sse-protocol:encode-sse-event
-                                                (sse-protocol:make-sse-event
-                                                 :data (rpc-protocol:encode-response ev :id id))))
-                                             events)))))
-              (error (c)
-                (%json-response 200 (rpc-protocol-json:encode-condition-response c :id id)))))))))
+     (let ((rpc-protocol:*rpc-principal* (%authenticated authenticate env)))
+       (multiple-value-bind (kind msg) (rpc-protocol-json:classify-request body :batch nil)
+         (ecase kind
+           (:error (%json-response 400 msg))
+           (:notification
+            (%call-handler handler msg)
+            '(204 () ()))
+           (:request
+            (let ((id (gethash "id" msg)))
+              (handler-case
+                  (let* ((result (funcall handler (gethash "method" msg) (gethash "params" msg)))
+                         (events (if (and result (listp result)) result (list result))))
+                    (list 200
+                          '(:content-type "text/event-stream; charset=utf-8"
+                            :cache-control "no-cache")
+                          (list (apply #'concatenate 'string
+                                       (mapcar (lambda (ev)
+                                                 (sse-protocol:encode-sse-event
+                                                  (sse-protocol:make-sse-event
+                                                   :data (rpc-protocol:encode-response ev :id id))))
+                                               events)))))
+                (error (c)
+                  (%json-response 200 (rpc-protocol-json:encode-condition-response c :id id))))))))))
    path allowed-hosts allowed-origins))
 
 (defun %ensure-http-server ()
@@ -287,11 +297,14 @@ Content-Type application/json (415), the body (HTTP-SERVER-PROTOCOL:REQUEST-BODY
 
 (defmethod rpc-protocol:backend-rpc-serve
     ((transport http-rpc-transport) handler &key (host "127.0.0.1") (port 8080)
-                                              (path "/") allowed-hosts allowed-origins)
+                                              (path "/") allowed-hosts allowed-origins
+                                              authenticate)
+  "Serve MAKE-RPC-APP (all its checks, AUTHENTICATE included) on HOST:PORT."
   (%ensure-http-server)
   (http-server-protocol:serve (make-rpc-app handler :path path
                                                     :allowed-hosts allowed-hosts
-                                                    :allowed-origins allowed-origins)
+                                                    :allowed-origins allowed-origins
+                                                    :authenticate authenticate)
                               :host host :port port))
 
 (use-http-rpc-transport)

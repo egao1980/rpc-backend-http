@@ -1,9 +1,9 @@
 (defsystem "rpc-backend-http"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "HTTP POST JSON-RPC transport for rpc-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("rpc-protocol"
+  :depends-on ((:version "rpc-protocol" "0.3.0")
                (:version "rpc-protocol-json" "0.2.0")
                "http-protocol"
                (:version "http-server-protocol" "0.8.0")
@@ -23,6 +23,7 @@
                "http-backend-async"
                "http-backend-dexador"
                "event-protocol"
+               "concurrency-protocol"
                "rove"
                "usocket")
   :pathname "tests"
