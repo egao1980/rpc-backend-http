@@ -24,7 +24,8 @@
                "http-backend-dexador"
                "event-protocol"
                "concurrency-protocol"
-               "rove"
+               (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                "usocket")
   :pathname "tests"
   :serial t
