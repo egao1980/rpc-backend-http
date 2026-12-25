@@ -55,6 +55,7 @@ CI: canned [`cl-repository`](https://github.com/egao1980/cl-repository) (`test-s
 
 ## Changes
 
+- 0.3.1: the 415 check is `http-server-protocol:request-body-text :require-type` (415 answer from `request-body-error-response`); own content-type helper and the mime-protocol dependency gone (#18). Needs http-server-protocol 0.10.0.
 - 0.3.0: `:authenticate` binds `rpc-protocol:*rpc-principal*` around the handler (#15, rpc-protocol#10). Needs rpc-protocol 0.3.0.
 - 0.2.0: Host / Origin guard (403), Content-Type check (415) (#11); request checks and batches from rpc-protocol-json, internal error text hidden (#12); `rpc-call-stream` reads events as they come, responses always released, bad responses are `rpc-error` (#13). Breaking: in-process callers must send Host and `Content-Type: application/json`.
 

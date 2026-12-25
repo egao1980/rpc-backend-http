@@ -1,14 +1,13 @@
 (defsystem "rpc-backend-http"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "HTTP POST JSON-RPC transport for rpc-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "rpc-protocol" "0.3.0")
                (:version "rpc-protocol-json" "0.2.0")
                "http-protocol"
-               (:version "http-server-protocol" "0.8.0")
+               (:version "http-server-protocol" "0.10.0")
                (:version "middleware-cors" "0.4.0")
-               "mime-protocol"
                "sse-protocol" "encoding-protocol")
   :properties (:cl-repo (:ci (:with ("dissect"))))
   :serial t

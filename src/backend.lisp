@@ -92,28 +92,16 @@ NIL for a notification. A handler's condition: RPC-PROTOCOL-JSON:ENCODE-CONDITIO
              (%json-response 200 (format nil "[~{~a~^,~}]" answers))
              '(204 () ())))))))
 
-(defun %json-content-type-p (env)
-  "True when ENV's Content-Type is application/json (parameters allowed)."
-  (let ((value (getf env :content-type)))
-    (and (stringp value)
-         (let ((type (handler-case (mime-protocol:parse-media-type value)
-                       (mime-protocol:mime-parse-error () nil))))
-           (and type
-                (string-equal "application" (mime-protocol:media-type-type type))
-                (string-equal "json" (mime-protocol:media-type-subtype type)))))))
-
 (defun %guarded-app (inner path allowed-hosts allowed-origins)
   "INNER (env body → response) behind the checks every app makes, in order: path
 (404), POST (405), Host / Origin (403, MIDDLEWARE-CORS:WRAP-ORIGIN-GUARD),
-Content-Type application/json (415), the body (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT:
-413, 400, 415)."
+Content-Type application/json and the body (HTTP-SERVER-PROTOCOL:REQUEST-BODY-TEXT
+with :REQUIRE-TYPE: 415, 413, 400)."
   (let ((guarded (middleware-cors:wrap-origin-guard
                   (lambda (env)
                     (block app
-                      (unless (%json-content-type-p env)
-                        (return-from app
-                          '(415 (:content-type "text/plain") ("Content-Type must be application/json"))))
-                      (let ((body (handler-case (http-server-protocol:request-body-text env)
+                      (let ((body (handler-case (http-server-protocol:request-body-text
+                                                 env :require-type "application/json")
                                     (http-server-protocol:request-body-error (c)
                                       (return-from app
                                         (http-server-protocol:request-body-error-response c))))))
